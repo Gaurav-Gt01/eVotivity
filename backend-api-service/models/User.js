@@ -32,8 +32,18 @@ const User = sequelize.define('User', {
     type: DataTypes.STRING
   },
   role: {
-    type: DataTypes.ENUM('ROLE_VOTER', 'ROLE_ADMIN'),
+    type: DataTypes.ENUM('ROLE_VOTER', 'ROLE_ADMIN', 'ROLE_SUPERADMIN'),
     defaultValue: 'ROLE_VOTER'
+  },
+  organization: {
+    type: DataTypes.STRING
+  },
+  adminRequestReason: {
+    type: DataTypes.TEXT
+  },
+  approvalStatus: {
+    type: DataTypes.STRING,
+    defaultValue: 'APPROVED'
   },
   faceImagePath: {
     type: DataTypes.TEXT
@@ -44,6 +54,15 @@ const User = sequelize.define('User', {
   },
   refreshToken: {
     type: DataTypes.TEXT
+  },
+  smtpAppPassword: {
+    type: DataTypes.STRING
+  },
+  smtpHost: {
+    type: DataTypes.STRING
+  },
+  smtpPort: {
+    type: DataTypes.INTEGER
   }
 });
 

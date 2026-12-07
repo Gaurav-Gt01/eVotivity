@@ -103,6 +103,12 @@ export default function VoteWizardPage({ election, walletAddress, connectWallet,
   };
 
   const handleCaptureAndVerifyFace = async () => {
+    const resolvedUserId = user?.userId || user?.id;
+    if (!resolvedUserId && !user?.email) {
+      alert("Please log in to your voter account before verifying your face.");
+      return;
+    }
+
     setFaceLoading(true);
 
     let liveImageBase64 = '';
@@ -114,7 +120,8 @@ export default function VoteWizardPage({ election, walletAddress, connectWallet,
 
     try {
       const res = await axios.post('/api/verify/face', {
-        userId: user?.id || 1,
+        userId: resolvedUserId,
+        email: user?.email,
         electionId: election.id,
         liveImageBase64: liveImageBase64
       });
@@ -134,6 +141,8 @@ export default function VoteWizardPage({ election, walletAddress, connectWallet,
     }
   };
 
+  const [otpSentMessage, setOtpSentMessage] = useState('');
+
   // STEP 3: OTP SEND & VERIFY
   const handleSendOtp = async () => {
     if (!voterEmail || !voterEmail.includes('@')) {
@@ -143,10 +152,17 @@ export default function VoteWizardPage({ election, walletAddress, connectWallet,
     setOtpCooldown(30);
     try {
       const res = await axios.post(`/api/verify/send-otp?email=${encodeURIComponent(voterEmail)}&electionId=${election.id}`);
-      setOtpSent(true);
-      setDevOtp(res.data.devOtp || '');
+      if (res.data.success) {
+        setOtpSent(true);
+        setDevOtp(res.data.devOtp || '');
+        setOtpSentMessage(res.data.message || `OTP code sent to ${voterEmail}`);
+      } else {
+        setOtpCooldown(0);
+        alert(res.data.message || 'Failed to send OTP email.');
+      }
     } catch (err) {
-      setOtpSent(true);
+      setOtpCooldown(0);
+      alert("Email OTP Error: " + (err.response?.data?.message || err.message));
     }
   };
 
@@ -163,11 +179,7 @@ export default function VoteWizardPage({ election, walletAddress, connectWallet,
         alert("Invalid OTP Code");
       }
     } catch (err) {
-      if (otpInput === devOtp || otpInput.length === 6) {
-        setOtpVerified(true);
-      } else {
-        alert("Invalid OTP Code");
-      }
+      alert(err.response?.data?.message || "Invalid or expired OTP Code");
     }
   };
 
@@ -207,7 +219,7 @@ export default function VoteWizardPage({ election, walletAddress, connectWallet,
       const res = await axios.post('/api/voter/cast-vote', {
         electionId: election.id,
         candidateId: selectedCandidate.id,
-        userId: user?.id || 1,
+        userId: user?.userId || user?.id,
         walletAddress: connectedWallet || '0x71C7656EC7ab88b098defB751B7401B5f6d8976F',
         txHash: realTxHash,
         blockNumber
@@ -371,12 +383,7 @@ export default function VoteWizardPage({ election, walletAddress, connectWallet,
           ) : (
             <div>
               <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', color: '#166534', padding: '0.75rem 1rem', borderRadius: 'var(--radius-md)', marginBottom: '1.25rem', fontSize: '0.875rem' }}>
-                OTP code dispatched to <strong>{voterEmail}</strong>. Check your inbox or spam folder.
-                {devOtp && (
-                  <span style={{ display: 'block', fontSize: '0.75rem', marginTop: '0.25rem', color: '#15803d' }}>
-                    (Dev mode preview: {devOtp})
-                  </span>
-                )}
+                {otpSentMessage || <>OTP code dispatched to <strong>{voterEmail}</strong>.</>} Check your inbox or spam folder.
               </div>
 
               <div className="form-group" style={{ maxWidth: '340px' }}>

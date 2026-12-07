@@ -37,8 +37,9 @@ exports.signup = async (req, res) => {
       nationalId: nationalId || `NAT-${Math.floor(10000 + Math.random() * 90000)}`,
       walletAddress: walletAddress || null,
       faceImagePath: faceImagePath || null,
-      role: role || 'ROLE_VOTER',
-      isApproved: true
+      role: 'ROLE_VOTER',
+      isApproved: true,
+      approvalStatus: 'APPROVED'
     });
 
     return res.status(201).json({
@@ -192,13 +193,72 @@ exports.resetCredentialsWithOtp = async (req, res) => {
   }
 };
 
-// Admin 2FA Login - Step 1: Validate Credentials & Issue 2FA OTP
+// Admin Sign Up Request (requires Superadmin approval)
+exports.adminSignup = async (req, res) => {
+  try {
+    const { fullName, username, email, password, nationalId, organization, reason } = req.body;
+
+    if (!fullName || !email || !password || !organization || !reason) {
+      return res.status(400).json({
+        success: false,
+        message: 'Full name, email, password, organization/department, and reason are required.'
+      });
+    }
+
+    const existingUser = await User.findOne({
+      where: {
+        [Op.or]: [
+          { email: email || '' },
+          { username: username || '' },
+          ...(nationalId ? [{ nationalId }] : [])
+        ]
+      }
+    });
+
+    if (existingUser) {
+      return res.status(400).json({
+        success: false,
+        message: 'An account with this email, username, or ID already exists.'
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    const adminRequest = await User.create({
+      fullName,
+      username: username || email.split('@')[0],
+      email,
+      password: hashedPassword,
+      nationalId: nationalId || `ADMIN-REQ-${Math.floor(10000 + Math.random() * 90000)}`,
+      organization,
+      adminRequestReason: reason,
+      role: 'ROLE_ADMIN',
+      isApproved: false,
+      approvalStatus: 'PENDING'
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Admin access request submitted! Pending Superadmin approval.',
+      userId: adminRequest.id,
+      email: adminRequest.email,
+      approvalStatus: adminRequest.approvalStatus
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Admin / Superadmin 2FA Login - Step 1: Validate Credentials & Issue 2FA OTP
 exports.adminLoginStep1 = async (req, res) => {
   try {
     const { email, password } = req.body;
 
     const adminUser = await User.findOne({
-      where: { email, role: 'ROLE_ADMIN' }
+      where: {
+        email,
+        role: { [Op.in]: ['ROLE_ADMIN', 'ROLE_SUPERADMIN'] }
+      }
     });
 
     if (!adminUser) {
@@ -210,9 +270,34 @@ exports.adminLoginStep1 = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid Admin credentials' });
     }
 
+    if (adminUser.role === 'ROLE_ADMIN' && !adminUser.isApproved) {
+      const msg = adminUser.approvalStatus === 'DECLINED'
+        ? 'Your admin access request was declined by the Superadmin.'
+        : 'Your admin account is still pending Superadmin approval.';
+      return res.status(403).json({ success: false, message: msg });
+    }
+
     // Generate 2FA OTP code for Admin
     const otpCode = String(Math.floor(100000 + Math.random() * 900000));
-    
+
+    // Send 2FA OTP from system admin sender (rskubde_b23@et.vjti.ac.in) to the logging-in admin
+    const systemSenderEmail = process.env.ADMIN_2FA_SENDER_EMAIL || 'rskubde_b23@et.vjti.ac.in';
+    const systemSenderUser = await User.findOne({ where: { email: systemSenderEmail } });
+    const senderConfig = {
+      email: systemSenderEmail,
+      name: systemSenderUser?.fullName || 'EvoTivity Admin Security',
+      appPassword: systemSenderUser?.smtpAppPassword || process.env.SMTP_PASS,
+      host: systemSenderUser?.smtpHost,
+      port: systemSenderUser?.smtpPort
+    };
+
+    const delivery = await sendOtpEmail(
+      adminUser.email,
+      otpCode,
+      'EvoTivity Admin 2FA Security Code',
+      { sender: senderConfig, strict: true }
+    );
+
     // Store in Redis with 10-minute auto-expiry (600s)
     await redis.set(`otp:admin:${adminUser.email.toLowerCase()}`, otpCode, 600);
 
@@ -223,13 +308,10 @@ exports.adminLoginStep1 = async (req, res) => {
       expiresAt: new Date(Date.now() + 10 * 60000)
     });
 
-    await sendOtpEmail(adminUser.email, otpCode, 'EvoTivity Admin 2FA Security Code');
-
     return res.json({
       success: true,
-      message: 'Step 1 complete. 2FA OTP dispatched to admin email.',
-      email: adminUser.email,
-      otpCode // Included for smooth demonstration
+      message: `2FA OTP sent from ${delivery.from} to ${adminUser.email}. Check your inbox.`,
+      email: adminUser.email
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -259,6 +341,24 @@ exports.adminLoginStep2 = async (req, res) => {
 
     if (!isValid) {
       return res.status(400).json({ success: false, message: 'Invalid or expired 2FA OTP code.' });
+    }
+
+    const adminUser = await User.findOne({
+      where: {
+        email,
+        role: { [Op.in]: ['ROLE_ADMIN', 'ROLE_SUPERADMIN'] }
+      }
+    });
+
+    if (!adminUser) {
+      return res.status(404).json({ success: false, message: 'Admin account not found.' });
+    }
+
+    if (adminUser.role === 'ROLE_ADMIN' && !adminUser.isApproved) {
+      const msg = adminUser.approvalStatus === 'DECLINED'
+        ? 'Your admin access request was declined by the Superadmin.'
+        : 'Your admin account is still pending Superadmin approval.';
+      return res.status(403).json({ success: false, message: msg });
     }
 
     await redis.del(redisKey);

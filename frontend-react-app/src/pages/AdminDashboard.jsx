@@ -5,16 +5,36 @@ export default function AdminDashboard({ elections, voters, createElection, dele
   const [adminToken, setAdminToken] = useState(() => {
     return localStorage.getItem('evotivity_admin_token') || '';
   });
+  const [adminUser, setAdminUser] = useState(() => {
+    try {
+      const saved = localStorage.getItem('evotivity_admin_user');
+      if (saved) return JSON.parse(saved);
+      const tok = localStorage.getItem('evotivity_admin_token');
+      if (tok && tok.includes('.')) {
+        return JSON.parse(atob(tok.split('.')[1]));
+      }
+    } catch (e) {}
+    return null;
+  });
 
-  // 2FA Admin Login States
+  // 2FA Admin Login & Sign Up States
+  const [authTab, setAuthTab] = useState('login'); // 'login' | 'signup'
   const [loginStep, setLoginStep] = useState(1); // 1: Email/Password, 2: 2FA OTP
   const [adminEmail, setAdminEmail] = useState('gauravtatpate@gmail.com');
   const [adminPassword, setAdminPassword] = useState('gauravtatpate01');
   const [otpCode, setOtpCode] = useState('');
   const [authError, setAuthError] = useState('');
   const [authMessage, setAuthMessage] = useState('');
-  const [devOtp, setDevOtp] = useState('');
   const [otpCooldown, setOtpCooldown] = useState(0);
+
+  // Admin Sign Up Request States
+  const [regFullName, setRegFullName] = useState('');
+  const [regUsername, setRegUsername] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regNationalId, setRegNationalId] = useState('');
+  const [regOrganization, setRegOrganization] = useState('');
+  const [regReason, setRegReason] = useState('');
+  const [regPassword, setRegPassword] = useState('');
 
   useEffect(() => {
     let timer;
@@ -26,9 +46,16 @@ export default function AdminDashboard({ elections, voters, createElection, dele
     return () => clearInterval(timer);
   }, [otpCooldown]);
 
+  // Admin SMTP Email Config States
+  const [smtpConfigured, setSmtpConfigured] = useState(false);
+  const [smtpAppPassword, setSmtpAppPassword] = useState('');
+  const [smtpSaving, setSmtpSaving] = useState(false);
+  const [smtpStatusMsg, setSmtpStatusMsg] = useState('');
+
   // Pending Requests State
   const [pendingVoters, setPendingVoters] = useState([]);
   const [pendingCandidates, setPendingCandidates] = useState([]);
+  const [pendingAdmins, setPendingAdmins] = useState([]);
 
   // Helper for datetime-local input formatting
   const toDateTimeLocal = (date) => {
@@ -52,11 +79,52 @@ export default function AdminDashboard({ elections, voters, createElection, dele
   const [candBio, setCandBio] = useState('');
   const [showCandidateModal, setShowCandidateModal] = useState(false);
 
+  const isSuperAdmin = adminUser?.role === 'ROLE_SUPERADMIN';
+
   useEffect(() => {
     if (adminToken) {
       fetchPendingRequests();
+      fetchAdminEmailConfig();
+      if (isSuperAdmin) {
+        fetchPendingAdminRequests();
+      }
     }
-  }, [adminToken]);
+  }, [adminToken, isSuperAdmin]);
+
+  const fetchAdminEmailConfig = async () => {
+    try {
+      const res = await axios.get('/api/admin/email-config', {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      });
+      if (res.data?.success) {
+        setSmtpConfigured(Boolean(res.data.configured));
+      }
+    } catch (err) {
+      console.warn("Error fetching admin email config:", err.message);
+    }
+  };
+
+  const handleSaveAdminEmailConfig = async (e) => {
+    e.preventDefault();
+    setSmtpSaving(true);
+    setSmtpStatusMsg('');
+    try {
+      const res = await axios.post(
+        '/api/admin/email-config',
+        { smtpAppPassword },
+        { headers: { Authorization: `Bearer ${adminToken}` } }
+      );
+      if (res.data.success) {
+        setSmtpConfigured(true);
+        setSmtpAppPassword('');
+        setSmtpStatusMsg(res.data.message);
+      }
+    } catch (err) {
+      setSmtpStatusMsg(err.response?.data?.message || 'Failed to verify SMTP App Password.');
+    } finally {
+      setSmtpSaving(false);
+    }
+  };
 
   const fetchPendingRequests = async () => {
     try {
@@ -72,6 +140,63 @@ export default function AdminDashboard({ elections, voters, createElection, dele
     }
   };
 
+  const fetchPendingAdminRequests = async () => {
+    try {
+      const res = await axios.get('/api/admin/admin-requests', {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      });
+      if (res.data) {
+        setPendingAdmins(res.data.pendingAdmins || []);
+      }
+    } catch (err) {
+      console.warn("Error fetching admin requests:", err.message);
+    }
+  };
+
+  const handleReviewAdminRequest = async (userId, approved) => {
+    try {
+      const res = await axios.post(
+        '/api/admin/admin-requests/review',
+        { userId, approved },
+        { headers: { Authorization: `Bearer ${adminToken}` } }
+      );
+      setPendingAdmins((prev) => prev.filter((a) => a.id !== userId));
+      alert(res.data.message || (approved ? 'Admin approved.' : 'Admin declined.'));
+    } catch (err) {
+      alert(err.response?.data?.message || 'Error reviewing admin request.');
+    }
+  };
+
+  const handleAdminSignup = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthMessage('');
+    try {
+      const res = await axios.post('/api/auth/admin/signup', {
+        fullName: regFullName,
+        username: regUsername,
+        email: regEmail,
+        nationalId: regNationalId,
+        organization: regOrganization,
+        reason: regReason,
+        password: regPassword
+      });
+      if (res.data.success) {
+        setAuthMessage(res.data.message);
+        setRegFullName('');
+        setRegUsername('');
+        setRegEmail('');
+        setRegNationalId('');
+        setRegOrganization('');
+        setRegReason('');
+        setRegPassword('');
+        setAuthTab('login');
+      }
+    } catch (err) {
+      setAuthError(err.response?.data?.message || 'Failed to submit admin access request.');
+    }
+  };
+
   // Step 1: Login with Email & Password
   const handleStep1Login = async (e) => {
     if (e) e.preventDefault();
@@ -84,14 +209,11 @@ export default function AdminDashboard({ elections, voters, createElection, dele
       });
       if (res.data.success) {
         setLoginStep(2);
-        const code = res.data.otpCode || '';
-        setDevOtp(code);
-        if (code) {
-          setOtpCode(code);
-        }
-        setAuthMessage(`2FA OTP code generated for ${adminEmail}`);
+        setOtpCode('');
+        setAuthMessage(res.data.message || `2FA OTP sent to ${adminEmail}. Check your inbox.`);
       }
     } catch (err) {
+      setOtpCooldown(0);
       setAuthError(err.response?.data?.message || 'Invalid Admin credentials.');
     }
   };
@@ -108,6 +230,10 @@ export default function AdminDashboard({ elections, voters, createElection, dele
       if (res.data.success) {
         setAdminToken(res.data.accessToken);
         localStorage.setItem('evotivity_admin_token', res.data.accessToken);
+        if (res.data.user) {
+          setAdminUser(res.data.user);
+          localStorage.setItem('evotivity_admin_user', JSON.stringify(res.data.user));
+        }
         if (res.data.refreshToken) {
           localStorage.setItem('evotivity_admin_refresh_token', res.data.refreshToken);
         }
@@ -119,8 +245,11 @@ export default function AdminDashboard({ elections, voters, createElection, dele
 
   const handleAdminLogout = () => {
     setAdminToken('');
+    setAdminUser(null);
+    setPendingAdmins([]);
     localStorage.removeItem('evotivity_admin_token');
     localStorage.removeItem('evotivity_admin_refresh_token');
+    localStorage.removeItem('evotivity_admin_user');
     setLoginStep(1);
   };
 
@@ -160,16 +289,37 @@ export default function AdminDashboard({ elections, voters, createElection, dele
     }
   };
 
-  // 🔒 ADMIN AUTHENTICATION GUARD (2FA LOGIN SCREEN)
+  // 🔒 ADMIN AUTHENTICATION GUARD (2FA LOGIN & SIGN UP SCREEN)
   if (!adminToken) {
     return (
-      <div className="container" style={{ maxWidth: '480px', marginTop: '3rem' }}>
+      <div className="container" style={{ maxWidth: '500px', marginTop: '3rem' }}>
         <div className="card">
-          <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
-            <h2 style={{ color: 'var(--text-main)', fontSize: '1.6rem' }}>Admin 2FA Authentication</h2>
+          <div style={{ textAlign: 'center', marginBottom: '1.25rem' }}>
+            <h2 style={{ color: 'var(--text-main)', fontSize: '1.6rem' }}>
+              {authTab === 'signup' ? 'Request Admin Access' : 'Admin 2FA Authentication'}
+            </h2>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginTop: '0.5rem' }}>
-              Restricted Area. Login with administrator credentials and complete 2FA verification.
+              {authTab === 'signup'
+                ? 'Submit your basic details for Superadmin review and approval.'
+                : 'Restricted Area. Login with administrator or superadmin credentials and complete 2FA.'}
             </p>
+          </div>
+
+          <div style={{ display: 'flex', borderBottom: '1px solid var(--border-subtle)', marginBottom: '1.25rem' }}>
+            <button
+              type="button"
+              onClick={() => { setAuthTab('login'); setAuthError(''); }}
+              style={{ flex: 1, padding: '0.65rem', background: 'none', border: 'none', borderBottom: authTab === 'login' ? '2px solid var(--accent-primary)' : 'none', fontWeight: 600, color: authTab === 'login' ? 'var(--accent-primary)' : 'var(--text-muted)', cursor: 'pointer' }}
+            >
+              Admin / Superadmin Login
+            </button>
+            <button
+              type="button"
+              onClick={() => { setAuthTab('signup'); setAuthError(''); setAuthMessage(''); }}
+              style={{ flex: 1, padding: '0.65rem', background: 'none', border: 'none', borderBottom: authTab === 'signup' ? '2px solid var(--accent-primary)' : 'none', fontWeight: 600, color: authTab === 'signup' ? 'var(--accent-primary)' : 'var(--text-muted)', cursor: 'pointer' }}
+            >
+              Admin Sign Up
+            </button>
           </div>
 
           {authError && (
@@ -181,19 +331,51 @@ export default function AdminDashboard({ elections, voters, createElection, dele
           {authMessage && (
             <div style={{ background: '#dcfce7', border: '1px solid #bbf7d0', color: '#059669', padding: '0.75rem', borderRadius: 'var(--radius-md)', marginBottom: '1rem', fontSize: '0.85rem', textAlign: 'center' }}>
               <div>{authMessage}</div>
-              {devOtp && (
-                <div style={{ marginTop: '0.5rem', fontWeight: 700, fontSize: '0.95rem', color: '#047857' }}>
-                  🔑 Local 2FA Code: <span style={{ fontFamily: 'monospace', background: '#ffffff', padding: '0.2rem 0.5rem', borderRadius: '4px', letterSpacing: '0.15em', border: '1px solid #a7f3d0' }}>{devOtp}</span>
-                </div>
-              )}
             </div>
           )}
 
+          {/* ADMIN SIGN UP FORM */}
+          {authTab === 'signup' && (
+            <form onSubmit={handleAdminSignup}>
+              <div className="form-group">
+                <label className="form-label">Full Name</label>
+                <input type="text" className="form-control" value={regFullName} onChange={(e) => setRegFullName(e.target.value)} placeholder="Jane Smith" required />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Username</label>
+                <input type="text" className="form-control" value={regUsername} onChange={(e) => setRegUsername(e.target.value)} placeholder="janesmith_admin" required />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Email Address</label>
+                <input type="email" className="form-control" value={regEmail} onChange={(e) => setRegEmail(e.target.value)} placeholder="jane@organization.org" required />
+              </div>
+              <div className="form-group">
+                <label className="form-label">National / Employee ID</label>
+                <input type="text" className="form-control" value={regNationalId} onChange={(e) => setRegNationalId(e.target.value)} placeholder="EMP-10294" required />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Organization / Department</label>
+                <input type="text" className="form-control" value={regOrganization} onChange={(e) => setRegOrganization(e.target.value)} placeholder="University Election Board" required />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Reason for Admin Access</label>
+                <textarea className="form-control" rows={2} value={regReason} onChange={(e) => setRegReason(e.target.value)} placeholder="Managing department student council elections..." required />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Password</label>
+                <input type="password" className="form-control" value={regPassword} onChange={(e) => setRegPassword(e.target.value)} placeholder="••••••••" required />
+              </div>
+              <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
+                Submit Admin Access Request
+              </button>
+            </form>
+          )}
+
           {/* STEP 1: EMAIL / PASSWORD */}
-          {loginStep === 1 && (
+          {authTab === 'login' && loginStep === 1 && (
             <form onSubmit={handleStep1Login}>
               <div className="form-group">
-                <label className="form-label">Admin Email</label>
+                <label className="form-label">Admin / Superadmin Email</label>
                 <input 
                   type="email" 
                   className="form-control" 
@@ -204,7 +386,7 @@ export default function AdminDashboard({ elections, voters, createElection, dele
                 />
               </div>
               <div className="form-group">
-                <label className="form-label">Admin Password</label>
+                <label className="form-label">Password</label>
                 <input 
                   type="password" 
                   className="form-control" 
@@ -216,10 +398,11 @@ export default function AdminDashboard({ elections, voters, createElection, dele
               </div>
 
               <div style={{ background: '#f1f5f9', border: '1px solid var(--border-subtle)', padding: '0.75rem', borderRadius: 'var(--radius-md)', marginBottom: '1.25rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                <strong>Available Admin Accounts:</strong><br />
-                1. <code>gauravtatpate@gmail.com</code> / <code>gauravtatpate01</code><br />
-                2. <code>admin@evotivity.com</code> / <code>admin123</code><br />
-                <em style={{ fontSize: '0.75rem', color: '#64748b' }}>OTP code will be displayed directly on screen in dev mode.</em>
+                <strong>Available Accounts:</strong><br />
+                1. <strong>Superadmin:</strong> <code>superadmin@evotivity.com</code> / <code>superadmin123</code><br />
+                2. <strong>Admin:</strong> <code>gauravtatpate@gmail.com</code> / <code>gauravtatpate01</code><br />
+                3. <strong>Admin:</strong> <code>admin@evotivity.com</code> / <code>admin123</code><br />
+                <em style={{ fontSize: '0.75rem', color: '#64748b' }}>A 6-digit 2FA OTP will be emailed to your address from rskubde_b23@et.vjti.ac.in.</em>
               </div>
 
               <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
@@ -229,7 +412,7 @@ export default function AdminDashboard({ elections, voters, createElection, dele
           )}
 
           {/* STEP 2: 2FA OTP VERIFICATION */}
-          {loginStep === 2 && (
+          {authTab === 'login' && loginStep === 2 && (
             <form onSubmit={handleStep2VerifyOtp}>
               <div className="form-group">
                 <label className="form-label">Enter 6-Digit 2FA OTP Code</label>
@@ -274,15 +457,59 @@ export default function AdminDashboard({ elections, voters, createElection, dele
     <div className="container">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem', flexWrap: 'wrap', gap: '1rem' }}>
         <div>
-          <h1 style={{ fontSize: '1.8rem', marginBottom: '0.25rem' }}>Admin Control Panel</h1>
+          <h1 style={{ fontSize: '1.8rem', marginBottom: '0.25rem' }}>
+            {isSuperAdmin ? 'Superadmin Control Panel' : 'Admin Control Panel'}
+          </h1>
           <p style={{ color: 'var(--text-muted)' }}>
-            Logged in as: <strong>Gaurav Tatpate</strong> (gauravtatpate@gmail.com) | Secured via JWT & 2FA
+            Logged in as: <strong>{adminUser?.fullName || 'Administrator'}</strong> ({adminUser?.email || adminEmail}) |{' '}
+            <span className={`badge ${isSuperAdmin ? 'badge-info' : 'badge-success'}`}>
+              {isSuperAdmin ? 'SUPERADMIN' : 'ADMIN'}
+            </span>
           </p>
         </div>
         <button onClick={handleAdminLogout} className="btn btn-secondary" style={{ padding: '0.5rem 1rem', fontSize: '0.85rem' }}>
           Sign Out Admin
         </button>
       </div>
+
+      {/* Superadmin-Only Admin Signup Requests Panel */}
+      {isSuperAdmin && (
+        <div className="card" style={{ marginBottom: '2rem', border: '2px solid var(--accent-primary)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+            <h2 style={{ fontSize: '1.35rem' }}>Admin Access Requests (Superadmin Approval)</h2>
+            <button onClick={fetchPendingAdminRequests} className="btn btn-outline" style={{ padding: '0.3rem 0.75rem', fontSize: '0.8rem' }}>
+              Refresh
+            </button>
+          </div>
+          {pendingAdmins.length === 0 ? (
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>No pending admin access requests.</p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              {pendingAdmins.map((applicant) => (
+                <div key={applicant.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', padding: '0.85rem', background: '#f8fafc', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)' }}>
+                  <div style={{ fontSize: '0.9rem' }}>
+                    <div><strong>{applicant.fullName}</strong> (@{applicant.username}) &bull; {applicant.email}</div>
+                    <div style={{ color: 'var(--text-muted)', fontSize: '0.82rem', marginTop: '0.2rem' }}>
+                      <strong>ID:</strong> {applicant.nationalId || 'N/A'} | <strong>Org/Dept:</strong> {applicant.organization || 'N/A'}
+                    </div>
+                    <div style={{ color: 'var(--text-muted)', fontSize: '0.82rem', marginTop: '0.15rem' }}>
+                      <strong>Reason:</strong> {applicant.adminRequestReason || 'N/A'}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.5rem' }}>
+                    <button onClick={() => handleReviewAdminRequest(applicant.id, true)} className="btn btn-primary" style={{ padding: '0.35rem 0.85rem', fontSize: '0.8rem' }}>
+                      Approve
+                    </button>
+                    <button onClick={() => handleReviewAdminRequest(applicant.id, false)} className="btn btn-secondary" style={{ padding: '0.35rem 0.85rem', fontSize: '0.8rem', color: '#dc2626', borderColor: '#fca5a5' }}>
+                      Decline
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Stats Summary Header */}
       <div className="grid-3" style={{ marginBottom: '2rem' }}>
@@ -337,6 +564,38 @@ export default function AdminDashboard({ elections, voters, createElection, dele
                 </div>
               ))}
             </div>
+          </div>
+        )}
+      </div>
+
+      {/* Admin Email Sender (SMTP) Config */}
+      <div className="card" style={{ marginBottom: '2rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <h2 style={{ fontSize: '1.25rem' }}>Election OTP Email Sender ({adminUser?.email || adminEmail})</h2>
+          <span className={`badge ${smtpConfigured ? 'badge-success' : 'badge-warning'}`}>
+            {smtpConfigured ? 'SMTP CONFIGURED' : 'NOT CONFIGURED'}
+          </span>
+        </div>
+        <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', marginBottom: '1rem' }}>
+          Voter OTP emails for elections you create are sent from <strong>{adminUser?.email || adminEmail}</strong>. Enter your Gmail 16-character App Password (from Google Account &rarr; Security &rarr; App Passwords) to enable real email delivery.
+        </p>
+        <form onSubmit={handleSaveAdminEmailConfig} style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <input
+            type="password"
+            className="form-control"
+            style={{ flex: '1 1 260px' }}
+            value={smtpAppPassword}
+            onChange={(e) => setSmtpAppPassword(e.target.value)}
+            placeholder="xxxx xxxx xxxx xxxx (Gmail App Password)"
+            required
+          />
+          <button type="submit" disabled={smtpSaving} className="btn btn-primary">
+            {smtpSaving ? 'Verifying & Saving...' : 'Verify & Save Email Password'}
+          </button>
+        </form>
+        {smtpStatusMsg && (
+          <div style={{ marginTop: '0.75rem', fontSize: '0.85rem', color: smtpConfigured ? '#047857' : '#dc2626' }}>
+            {smtpStatusMsg}
           </div>
         )}
       </div>

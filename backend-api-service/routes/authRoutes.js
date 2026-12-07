@@ -7,7 +7,8 @@ router.post('/login', authController.login);
 router.post('/forgot-password-otp', authController.forgotPasswordOtp);
 router.post('/reset-credentials', authController.resetCredentialsWithOtp);
 
-// Admin 2FA & JWT Auth
+// Admin Sign Up & 2FA JWT Auth
+router.post('/admin/signup', authController.adminSignup);
 router.post('/admin/login-step1', authController.adminLoginStep1);
 router.post('/admin/login-step2', authController.adminLoginStep2);
 router.post('/admin/refresh', authController.adminRefreshToken);

@@ -30,6 +30,12 @@ const Election = sequelize.define('Election', {
   totalVotesCast: {
     type: DataTypes.INTEGER,
     defaultValue: 0
+  },
+  createdByAdminId: {
+    type: DataTypes.INTEGER
+  },
+  createdByEmail: {
+    type: DataTypes.STRING
   }
 });
 
