@@ -1,16 +1,33 @@
+const jwt = require('jsonwebtoken');
 const Election = require('../models/Election');
 const Candidate = require('../models/Candidate');
 const User = require('../models/User');
 const VoterRegistration = require('../models/VoterRegistration');
 const VoteRecord = require('../models/VoteRecord');
 const { computeElectionPhase } = require('../utils/phaseUtils');
+const { verifySmtpConfig } = require('../utils/emailService');
+
+const JWT_SECRET = process.env.JWT_SECRET || 'evotivity_jwt_secret_key_2026';
 
 exports.createElection = async (req, res) => {
   try {
-    const { title, description, startDate, endDate, contractAddress } = req.body;
+    const { title, description, startDate, endDate, contractAddress, createdByAdminId, createdByEmail } = req.body;
     const initialStartDate = startDate ? new Date(startDate) : new Date();
     const initialEndDate = endDate ? new Date(endDate) : new Date(Date.now() + 7 * 86400000);
     const initialPhase = computeElectionPhase(initialStartDate, initialEndDate, 'REGISTRATION');
+
+    let adminId = createdByAdminId || null;
+    let adminEmail = createdByEmail || null;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      try {
+        const decoded = jwt.verify(authHeader.split(' ')[1], JWT_SECRET);
+        if (decoded && ['ROLE_ADMIN', 'ROLE_SUPERADMIN'].includes(decoded.role)) {
+          adminId = decoded.userId;
+          adminEmail = decoded.email;
+        }
+      } catch (e) {}
+    }
 
     const election = await Election.create({
       title,
@@ -18,7 +35,9 @@ exports.createElection = async (req, res) => {
       startDate: initialStartDate,
       endDate: initialEndDate,
       phase: initialPhase,
-      contractAddress: contractAddress || '0x71C7656EC7ab88b098defB751B7401B5f6d8976F'
+      contractAddress: contractAddress || '0x71C7656EC7ab88b098defB751B7401B5f6d8976F',
+      createdByAdminId: adminId,
+      createdByEmail: adminEmail
     });
     return res.status(201).json(election);
   } catch (error) {
@@ -103,7 +122,10 @@ exports.approveVoter = async (req, res) => {
 
 exports.getAllVoters = async (req, res) => {
   try {
-    const voters = await User.findAll({ where: { role: 'ROLE_VOTER' } });
+    const voters = await User.findAll({
+      where: { role: 'ROLE_VOTER' },
+      attributes: { exclude: ['password', 'refreshToken', 'smtpAppPassword'] }
+    });
     return res.json(voters);
   } catch (error) {
     return res.status(500).json({ error: error.message });
@@ -112,7 +134,10 @@ exports.getAllVoters = async (req, res) => {
 
 exports.getPendingRequests = async (req, res) => {
   try {
-    const pendingVoters = await User.findAll({ where: { role: 'ROLE_VOTER', isApproved: false } });
+    const pendingVoters = await User.findAll({
+      where: { role: 'ROLE_VOTER', isApproved: false },
+      attributes: { exclude: ['password', 'refreshToken', 'smtpAppPassword'] }
+    });
     const pendingCandidates = await Candidate.findAll({ where: { isApproved: false } });
     return res.json({ pendingVoters, pendingCandidates });
   } catch (error) {
@@ -149,6 +174,102 @@ exports.deleteElection = async (req, res) => {
     return res.json({ success: true, message: `Election #${id} and associated records successfully deleted.` });
   } catch (error) {
     return res.status(500).json({ error: error.message });
+  }
+};
+
+exports.getPendingAdminRequests = async (req, res) => {
+  try {
+    const adminRequests = await User.findAll({
+      where: { role: 'ROLE_ADMIN', isApproved: false, approvalStatus: 'PENDING' },
+      attributes: { exclude: ['password', 'refreshToken', 'smtpAppPassword'] },
+      order: [['createdAt', 'DESC']]
+    });
+    return res.json({ pendingAdmins: adminRequests });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+};
+
+exports.getAdminEmailConfig = async (req, res) => {
+  try {
+    const admin = await User.findByPk(req.user.userId);
+    if (!admin) return res.status(404).json({ success: false, message: 'Admin not found.' });
+    return res.json({
+      success: true,
+      email: admin.email,
+      smtpHost: admin.smtpHost || 'smtp.gmail.com',
+      smtpPort: admin.smtpPort || 587,
+      configured: Boolean(admin.smtpAppPassword)
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.saveAdminEmailConfig = async (req, res) => {
+  try {
+    const { smtpAppPassword, smtpHost, smtpPort } = req.body;
+    const admin = await User.findByPk(req.user.userId);
+    if (!admin) return res.status(404).json({ success: false, message: 'Admin not found.' });
+
+    if (!smtpAppPassword) {
+      return res.status(400).json({ success: false, message: 'SMTP App Password is required.' });
+    }
+
+    const host = smtpHost || 'smtp.gmail.com';
+    const port = parseInt(smtpPort || '587', 10);
+
+    await verifySmtpConfig({
+      email: admin.email,
+      appPassword: smtpAppPassword,
+      host,
+      port
+    });
+
+    admin.smtpAppPassword = String(smtpAppPassword).replace(/\s+/g, '');
+    admin.smtpHost = host;
+    admin.smtpPort = port;
+    await admin.save();
+
+    return res.json({
+      success: true,
+      message: `SMTP verified and saved for ${admin.email}. Voter OTP emails for your elections will now be sent from ${admin.email}.`,
+      email: admin.email,
+      configured: true
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: `SMTP verification failed: ${error.message}`
+    });
+  }
+};
+
+exports.reviewAdminRequest = async (req, res) => {
+  try {
+    const { userId, approved } = req.body;
+    const applicant = await User.findOne({ where: { id: userId, role: 'ROLE_ADMIN' } });
+    if (!applicant) {
+      return res.status(404).json({ success: false, message: 'Admin applicant not found.' });
+    }
+
+    applicant.isApproved = Boolean(approved);
+    applicant.approvalStatus = approved ? 'APPROVED' : 'DECLINED';
+    await applicant.save();
+
+    return res.json({
+      success: true,
+      message: approved ? 'Admin access request approved.' : 'Admin access request declined.',
+      applicant: {
+        id: applicant.id,
+        fullName: applicant.fullName,
+        email: applicant.email,
+        approvalStatus: applicant.approvalStatus,
+        isApproved: applicant.isApproved
+      }
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
   }
 };
 

@@ -59,9 +59,27 @@ const connectDB = async () => {
         password: hashedPassword,
         nationalId: 'ADMIN-002',
         role: 'ROLE_ADMIN',
-        isApproved: true
+        isApproved: true,
+        approvalStatus: 'APPROVED'
       });
       console.log('👑 Local Admin Account seeded successfully (admin@evotivity.com / admin123).');
+    }
+
+    // Seed hardcoded Superadmin who approves/declines Admin signup requests
+    const superAdmin = await User.findOne({ where: { email: 'superadmin@evotivity.com' } });
+    if (!superAdmin) {
+      const hashedPassword = await bcrypt.hash('superadmin123', 10);
+      await User.create({
+        fullName: 'System Superadmin',
+        username: 'superadmin',
+        email: 'superadmin@evotivity.com',
+        password: hashedPassword,
+        nationalId: 'SUPERADMIN-001',
+        role: 'ROLE_SUPERADMIN',
+        isApproved: true,
+        approvalStatus: 'APPROVED'
+      });
+      console.log('🛡️ Hardcoded Superadmin seeded successfully (superadmin@evotivity.com / superadmin123).');
     }
   } catch (error) {
     console.error('⚠️ Database connection error:', error.message);

@@ -15,7 +15,14 @@ export default function App() {
   });
 
   const [walletAddress, setWalletAddress] = useState('');
-  const [user, setUser] = useState(null);
+  const [user, setUser] = useState(() => {
+    try {
+      const saved = localStorage.getItem('evotivity_user');
+      return saved ? JSON.parse(saved) : null;
+    } catch (e) {
+      return null;
+    }
+  });
 
   const [elections, setElections] = useState([]);
   const [voters, setVoters] = useState([]);
@@ -84,7 +91,9 @@ export default function App() {
 
   const createElection = async (newElec) => {
     try {
-      const res = await axios.post('/api/admin/elections/create', newElec);
+      const token = localStorage.getItem('evotivity_admin_token');
+      const config = token ? { headers: { Authorization: `Bearer ${token}` } } : {};
+      const res = await axios.post('/api/admin/elections/create', newElec, config);
       setElections([res.data, ...elections]);
       alert("Election created successfully!");
     } catch (err) {
@@ -140,6 +149,11 @@ export default function App() {
 
   const loginVoter = (userObj) => {
     setUser(userObj);
+    if (userObj) {
+      localStorage.setItem('evotivity_user', JSON.stringify(userObj));
+    } else {
+      localStorage.removeItem('evotivity_user');
+    }
     if (userObj && userObj.walletAddress) {
       setWalletAddress(userObj.walletAddress);
     }

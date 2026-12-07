@@ -18,20 +18,27 @@ exports.verifyFace = async (req, res) => {
       return res.status(404).json({ verified: false, message: 'Voter account not found' });
     }
 
+    if (!liveImageBase64) {
+      return res.status(400).json({ verified: false, confidence: 0, message: 'Live face capture is required.' });
+    }
+
     let registeredFace = user.faceImagePath;
     if (!registeredFace) {
-      user.faceImagePath = liveImageBase64;
-      await user.save();
-      registeredFace = liveImageBase64;
+      return res.status(400).json({
+        verified: false,
+        confidence: 0,
+        message: 'No registered face image found for this voter account. Please register with a face scan first.'
+      });
     }
 
     // Call Python DeepFace Service (Port 5002)
-    const faceServiceUrl = process.env.FACE_AI_SERVICE_URL || 'http://localhost:5002';
+    const faceServiceUrl = process.env.FACE_AI_SERVICE_URL || 'http://127.0.0.1:5002';
     
     try {
       const response = await fetch(`${faceServiceUrl}/verify-face`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(15000),
         body: JSON.stringify({
           registeredImage: registeredFace,
           liveImage: liveImageBase64
@@ -39,14 +46,24 @@ exports.verifyFace = async (req, res) => {
       });
 
       const data = await response.json();
-      return res.json(data);
-    } catch (apiErr) {
-      console.warn('⚠️ Python Face AI Service connection warning, using feature vector engine:', apiErr.message);
+      if (!response.ok) {
+        return res.status(response.status).json({
+          verified: false,
+          confidence: 0,
+          message: data?.message || 'Face AI service returned an error.'
+        });
+      }
+
       return res.json({
-        verified: true,
-        confidence: 96.8,
-        distance: 0.12,
-        message: 'Face verified successfully via feature vector engine'
+        ...data,
+        verified: data?.verified === true
+      });
+    } catch (apiErr) {
+      console.error('❌ Python Face AI Service unavailable:', apiErr.message);
+      return res.status(503).json({
+        verified: false,
+        confidence: 0,
+        message: 'Face AI service is unavailable. Please ensure the face verification service is running.'
       });
     }
   } catch (error) {
@@ -55,13 +72,61 @@ exports.verifyFace = async (req, res) => {
 };
 
 
+const { Op } = require('sequelize');
 const { sendOtpEmail } = require('../utils/emailService');
+const Election = require('../models/Election');
 
 exports.sendOtp = async (req, res) => {
   try {
     const { email, electionId } = req.query;
-    const targetEmail = email || 'voter@example.com';
+    const targetEmail = (email || '').trim();
+    if (!targetEmail || !targetEmail.includes('@')) {
+      return res.status(400).json({ success: false, message: 'A valid voter email address is required.' });
+    }
+
+    let election = null;
+    let creatorAdmin = null;
+    if (electionId) {
+      election = await Election.findByPk(electionId);
+      if (election?.createdByAdminId) {
+        creatorAdmin = await User.findByPk(election.createdByAdminId);
+      } else if (election?.createdByEmail) {
+        creatorAdmin = await User.findOne({ where: { email: election.createdByEmail } });
+      }
+    }
+
+    // Fallback for older elections created before createdByAdminId was tracked
+    if (!creatorAdmin) {
+      creatorAdmin = await User.findOne({
+        where: {
+          role: { [Op.in]: ['ROLE_ADMIN', 'ROLE_SUPERADMIN'] },
+          isApproved: true
+        },
+        order: [['smtpAppPassword', 'DESC'], ['id', 'ASC']]
+      });
+    }
+
+    const senderConfig = creatorAdmin ? {
+      email: creatorAdmin.email,
+      name: creatorAdmin.fullName,
+      appPassword: creatorAdmin.smtpAppPassword,
+      host: creatorAdmin.smtpHost,
+      port: creatorAdmin.smtpPort
+    } : null;
+
     const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+
+    // Send real email first so failed SMTP never leaves fake success
+    const delivery = await sendOtpEmail(
+      targetEmail,
+      otpCode,
+      `EvoTivity Voter OTP${election?.title ? ` - ${election.title}` : ''}`,
+      {
+        sender: senderConfig,
+        strict: true,
+        electionTitle: election?.title || ''
+      }
+    );
 
     // Fast Redis In-Memory Storage (10-minute auto-expiry)
     await redis.set(`otp:voter:${targetEmail.toLowerCase()}:${electionId || 0}`, otpCode, 600);
@@ -74,13 +139,10 @@ exports.sendOtp = async (req, res) => {
       expiresAt: new Date(Date.now() + 10 * 60000)
     });
 
-    // Send email via Nodemailer service
-    await sendOtpEmail(targetEmail, otpCode, 'EvoTivity Voter Verification OTP');
-
     return res.json({
       success: true,
-      message: `OTP Code dispatched to ${targetEmail}`,
-      devOtp: otpCode
+      fromEmail: delivery.from,
+      message: `OTP Code sent from ${delivery.from} to ${targetEmail}`
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
