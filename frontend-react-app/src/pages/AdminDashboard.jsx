@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 
-export default function AdminDashboard({ elections, voters, createElection, deleteElection, updatePhase, addCandidate, approveVoter, selectElectionForResults }) {
+export default function AdminDashboard({ elections, voters, createElection, deleteElection, updatePhase, addCandidate, approveVoter, selectElectionForResults, initialAuthMode = 'login', onAdminAuthChange, onBackHome }) {
   const [adminToken, setAdminToken] = useState(() => {
     return localStorage.getItem('evotivity_admin_token') || '';
   });
@@ -18,10 +18,16 @@ export default function AdminDashboard({ elections, voters, createElection, dele
   });
 
   // 2FA Admin Login & Sign Up States
-  const [authTab, setAuthTab] = useState('login'); // 'login' | 'signup'
+  const [authTab, setAuthTab] = useState(initialAuthMode); // 'login' | 'signup'
+
+  useEffect(() => {
+    if (initialAuthMode === 'login' || initialAuthMode === 'signup') {
+      setAuthTab(initialAuthMode);
+    }
+  }, [initialAuthMode]);
   const [loginStep, setLoginStep] = useState(1); // 1: Email/Password, 2: 2FA OTP
-  const [adminEmail, setAdminEmail] = useState('gauravtatpate@gmail.com');
-  const [adminPassword, setAdminPassword] = useState('gauravtatpate01');
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [authError, setAuthError] = useState('');
   const [authMessage, setAuthMessage] = useState('');
@@ -57,6 +63,17 @@ export default function AdminDashboard({ elections, voters, createElection, dele
   const [pendingCandidates, setPendingCandidates] = useState([]);
   const [pendingAdmins, setPendingAdmins] = useState([]);
 
+  // System Database Directory State
+  const [dbTab, setDbTab] = useState('voters');
+  const [dbData, setDbData] = useState({
+    voters: [],
+    admins: [],
+    candidates: [],
+    elections: [],
+    voterRegistrations: [],
+    voteRecords: []
+  });
+
   // Helper for datetime-local input formatting
   const toDateTimeLocal = (date) => {
     const d = new Date(date);
@@ -85,11 +102,32 @@ export default function AdminDashboard({ elections, voters, createElection, dele
     if (adminToken) {
       fetchPendingRequests();
       fetchAdminEmailConfig();
+      fetchDatabaseOverview();
       if (isSuperAdmin) {
         fetchPendingAdminRequests();
       }
     }
   }, [adminToken, isSuperAdmin]);
+
+  const fetchDatabaseOverview = async () => {
+    try {
+      const res = await axios.get('/api/admin/database', {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      });
+      if (res.data?.success) {
+        setDbData({
+          voters: res.data.voters || [],
+          admins: res.data.admins || [],
+          candidates: res.data.candidates || [],
+          elections: res.data.elections || [],
+          voterRegistrations: res.data.voterRegistrations || [],
+          voteRecords: res.data.voteRecords || []
+        });
+      }
+    } catch (err) {
+      console.warn("Error fetching database overview:", err.message);
+    }
+  };
 
   const fetchAdminEmailConfig = async () => {
     try {
@@ -161,9 +199,28 @@ export default function AdminDashboard({ elections, voters, createElection, dele
         { headers: { Authorization: `Bearer ${adminToken}` } }
       );
       setPendingAdmins((prev) => prev.filter((a) => a.id !== userId));
+      fetchDatabaseOverview();
       alert(res.data.message || (approved ? 'Admin approved.' : 'Admin declined.'));
     } catch (err) {
       alert(err.response?.data?.message || 'Error reviewing admin request.');
+    }
+  };
+
+  const handleDeleteUser = async (targetUser) => {
+    const label = targetUser.role === 'ROLE_ADMIN' ? 'admin' : 'voter';
+    if (!window.confirm(`Are you sure you want to permanently delete ${label} "${targetUser.fullName}" (${targetUser.email})?`)) {
+      return;
+    }
+    try {
+      const res = await axios.delete(`/api/admin/users/${targetUser.id}`, {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      });
+      fetchDatabaseOverview();
+      fetchPendingRequests();
+      fetchPendingAdminRequests();
+      alert(res.data?.message || 'User deleted successfully.');
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to delete user.');
     }
   };
 
@@ -208,6 +265,22 @@ export default function AdminDashboard({ elections, voters, createElection, dele
         password: adminPassword
       });
       if (res.data.success) {
+        if (res.data.accessToken && res.data.requiresOtp === false) {
+          setOtpCooldown(0);
+          setAdminToken(res.data.accessToken);
+          localStorage.setItem('evotivity_admin_token', res.data.accessToken);
+          if (res.data.user) {
+            setAdminUser(res.data.user);
+            localStorage.setItem('evotivity_admin_user', JSON.stringify(res.data.user));
+          }
+          if (res.data.refreshToken) {
+            localStorage.setItem('evotivity_admin_refresh_token', res.data.refreshToken);
+          }
+          if (onAdminAuthChange) {
+            onAdminAuthChange(res.data.accessToken);
+          }
+          return;
+        }
         setLoginStep(2);
         setOtpCode('');
         setAuthMessage(res.data.message || `2FA OTP sent to ${adminEmail}. Check your inbox.`);
@@ -237,6 +310,9 @@ export default function AdminDashboard({ elections, voters, createElection, dele
         if (res.data.refreshToken) {
           localStorage.setItem('evotivity_admin_refresh_token', res.data.refreshToken);
         }
+        if (onAdminAuthChange) {
+          onAdminAuthChange(res.data.accessToken);
+        }
       }
     } catch (err) {
       setAuthError(err.response?.data?.message || 'Invalid or expired 2FA OTP code.');
@@ -251,6 +327,9 @@ export default function AdminDashboard({ elections, voters, createElection, dele
     localStorage.removeItem('evotivity_admin_refresh_token');
     localStorage.removeItem('evotivity_admin_user');
     setLoginStep(1);
+    if (onAdminAuthChange) {
+      onAdminAuthChange('');
+    }
   };
 
   const handleCreate = (e) => {
@@ -294,7 +373,12 @@ export default function AdminDashboard({ elections, voters, createElection, dele
     return (
       <div className="container" style={{ maxWidth: '500px', marginTop: '3rem' }}>
         <div className="card">
-          <div style={{ textAlign: 'center', marginBottom: '1.25rem' }}>
+          <div style={{ textAlign: 'center', marginBottom: '1.25rem', position: 'relative' }}>
+            {onBackHome && (
+              <button type="button" onClick={onBackHome} className="btn btn-outline" style={{ position: 'absolute', left: 0, top: 0, padding: '0.25rem 0.65rem', fontSize: '0.78rem' }}>
+                &larr; Back
+              </button>
+            )}
             <h2 style={{ color: 'var(--text-main)', fontSize: '1.6rem' }}>
               {authTab === 'signup' ? 'Request Admin Access' : 'Admin 2FA Authentication'}
             </h2>
@@ -381,7 +465,8 @@ export default function AdminDashboard({ elections, voters, createElection, dele
                   className="form-control" 
                   value={adminEmail} 
                   onChange={(e) => setAdminEmail(e.target.value)} 
-                  placeholder="gauravtatpate@gmail.com" 
+                  placeholder="admin@example.com" 
+                  autoComplete="off"
                   required 
                 />
               </div>
@@ -392,21 +477,20 @@ export default function AdminDashboard({ elections, voters, createElection, dele
                   className="form-control" 
                   value={adminPassword} 
                   onChange={(e) => setAdminPassword(e.target.value)} 
-                  placeholder="gauravtatpate01" 
+                  placeholder="••••••••" 
+                  autoComplete="new-password"
                   required 
                 />
               </div>
 
               <div style={{ background: '#f1f5f9', border: '1px solid var(--border-subtle)', padding: '0.75rem', borderRadius: 'var(--radius-md)', marginBottom: '1.25rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                <strong>Available Accounts:</strong><br />
-                1. <strong>Superadmin:</strong> <code>superadmin@evotivity.com</code> / <code>superadmin123</code><br />
-                2. <strong>Admin:</strong> <code>gauravtatpate@gmail.com</code> / <code>gauravtatpate01</code><br />
-                3. <strong>Admin:</strong> <code>admin@evotivity.com</code> / <code>admin123</code><br />
-                <em style={{ fontSize: '0.75rem', color: '#64748b' }}>A 6-digit 2FA OTP will be emailed to your address from rskubde_b23@et.vjti.ac.in.</em>
+                <strong>Superadmin Account (Direct Password Login):</strong><br />
+                <code>superadmin@evotivity.com</code> / <code>superadmin123</code><br />
+                <em style={{ fontSize: '0.75rem', color: '#64748b' }}>Admins sign in with their own email/password + 6-digit 2FA OTP sent from rskubde_b23@et.vjti.ac.in.</em>
               </div>
 
               <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
-                Step 1: Authenticate & Request 2FA OTP
+                Log In
               </button>
             </form>
           )}
@@ -531,22 +615,51 @@ export default function AdminDashboard({ elections, voters, createElection, dele
 
       {/* Pending Approval Requests Panel */}
       <div className="card" style={{ marginBottom: '2rem' }}>
-        <h2 style={{ marginBottom: '1rem', fontSize: '1.35rem' }}>Pending Requests for Approval</h2>
-        
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+          <h2 style={{ fontSize: '1.35rem' }}>Pending Requests for Approval</h2>
+          <button onClick={() => { fetchPendingRequests(); fetchDatabaseOverview(); }} className="btn btn-outline" style={{ padding: '0.3rem 0.75rem', fontSize: '0.8rem' }}>
+            Refresh
+          </button>
+        </div>
+
         {pendingVoters.length === 0 && pendingCandidates.length === 0 ? (
           <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>No pending approval requests at this time.</p>
         ) : (
           <div className="grid-2">
             <div>
-              <h4 style={{ marginBottom: '0.5rem', color: 'var(--text-main)' }}>Pending Voters ({pendingVoters.length})</h4>
+              <h4 style={{ marginBottom: '0.5rem', color: 'var(--text-main)' }}>Pending Voter Voting Requests ({pendingVoters.length})</h4>
               {pendingVoters.map((v) => (
-                <div key={v.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.5rem', borderBottom: '1px solid var(--border-subtle)' }}>
-                  <div>
-                    <strong>{v.fullName}</strong> ({v.email})
+                <div key={v.registrationId || `${v.id}-${v.electionId}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', padding: '0.65rem', borderBottom: '1px solid var(--border-subtle)' }}>
+                  <div style={{ fontSize: '0.88rem' }}>
+                    <div><strong>{v.fullName}</strong> ({v.email})</div>
+                    <div style={{ color: 'var(--text-muted)', fontSize: '0.78rem' }}>
+                      Election: <strong>{v.electionTitle || `#${v.electionId}`}</strong>
+                    </div>
                   </div>
-                  <button onClick={() => approveVoter(v.id, v.walletAddress)} className="btn btn-primary" style={{ padding: '0.25rem 0.65rem', fontSize: '0.75rem' }}>
-                    Approve
-                  </button>
+                  <div style={{ display: 'flex', gap: '0.4rem' }}>
+                    <button
+                      onClick={async () => {
+                        await approveVoter(v.electionId, v.userId || v.id, v.walletAddress, true, v.registrationId);
+                        fetchPendingRequests();
+                        fetchDatabaseOverview();
+                      }}
+                      className="btn btn-primary"
+                      style={{ padding: '0.25rem 0.65rem', fontSize: '0.75rem' }}
+                    >
+                      Approve
+                    </button>
+                    <button
+                      onClick={async () => {
+                        await approveVoter(v.electionId, v.userId || v.id, v.walletAddress, false, v.registrationId);
+                        fetchPendingRequests();
+                        fetchDatabaseOverview();
+                      }}
+                      className="btn btn-secondary"
+                      style={{ padding: '0.25rem 0.65rem', fontSize: '0.75rem', color: '#dc2626', borderColor: '#fca5a5' }}
+                    >
+                      Decline
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -743,41 +856,251 @@ export default function AdminDashboard({ elections, voters, createElection, dele
         </div>
       )}
 
-      {/* Voter List */}
+      {/* Unified System Database Directory */}
       <div className="card">
-        <h2 style={{ marginBottom: '1.25rem', fontSize: '1.35rem' }}>Voter Directory & Status</h2>
-        {voters.length === 0 ? (
-          <p style={{ color: 'var(--text-muted)' }}>No voters registered.</p>
-        ) : (
-          <div style={{ width: '100%', overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.9rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <h2 style={{ fontSize: '1.35rem' }}>System Database Directory</h2>
+          <button onClick={fetchDatabaseOverview} className="btn btn-outline" style={{ padding: '0.3rem 0.75rem', fontSize: '0.8rem' }}>
+            Refresh Database
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '0.75rem', marginBottom: '1rem' }}>
+          {[
+            { key: 'voters', label: `Voters (${dbData.voters.length})` },
+            { key: 'admins', label: `Admins (${dbData.admins.length})` },
+            { key: 'candidates', label: `Candidates (${dbData.candidates.length})` },
+            { key: 'elections', label: `Elections (${dbData.elections.length})` },
+            { key: 'requests', label: `Vote Requests (${dbData.voterRegistrations.length})` },
+            { key: 'votes', label: `Vote Records (${dbData.voteRecords.length})` }
+          ].map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setDbTab(tab.key)}
+              className={`btn ${dbTab === tab.key ? 'btn-primary' : 'btn-secondary'}`}
+              style={{ padding: '0.35rem 0.8rem', fontSize: '0.8rem' }}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ width: '100%', overflowX: 'auto' }}>
+          {dbTab === 'voters' && (
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
               <thead>
                 <tr style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                  <th style={{ padding: '0.75rem' }}>Full Name</th>
-                  <th style={{ padding: '0.75rem' }}>Username</th>
-                  <th style={{ padding: '0.75rem' }}>Email</th>
-                  <th style={{ padding: '0.75rem' }}>National ID</th>
-                  <th style={{ padding: '0.75rem' }}>Status</th>
+                  <th style={{ padding: '0.65rem' }}>ID</th>
+                  <th style={{ padding: '0.65rem' }}>Full Name</th>
+                  <th style={{ padding: '0.65rem' }}>Username</th>
+                  <th style={{ padding: '0.65rem' }}>Email</th>
+                  <th style={{ padding: '0.65rem' }}>National ID</th>
+                  <th style={{ padding: '0.65rem' }}>Wallet</th>
+                  <th style={{ padding: '0.65rem' }}>Face Scan</th>
+                  {isSuperAdmin && <th style={{ padding: '0.65rem' }}>Actions</th>}
                 </tr>
               </thead>
               <tbody>
-                {voters.map((voter) => (
-                  <tr key={voter.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                    <td style={{ padding: '0.75rem' }}>{voter.fullName}</td>
-                    <td style={{ padding: '0.75rem' }}>{voter.username || 'N/A'}</td>
-                    <td style={{ padding: '0.75rem' }}>{voter.email}</td>
-                    <td style={{ padding: '0.75rem' }}>{voter.nationalId || 'N/A'}</td>
-                    <td style={{ padding: '0.75rem' }}>
-                      <span className={`badge ${voter.isApproved ? 'badge-success' : 'badge-warning'}`}>
-                        {voter.isApproved ? 'APPROVED' : 'PENDING'}
+                {dbData.voters.length === 0 ? (
+                  <tr><td colSpan={isSuperAdmin ? 8 : 7} style={{ padding: '1rem', color: 'var(--text-muted)' }}>No voters in database.</td></tr>
+                ) : dbData.voters.map((v) => (
+                  <tr key={v.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                    <td style={{ padding: '0.65rem' }}>{v.id}</td>
+                    <td style={{ padding: '0.65rem' }}>{v.fullName}</td>
+                    <td style={{ padding: '0.65rem' }}>{v.username || 'N/A'}</td>
+                    <td style={{ padding: '0.65rem' }}>{v.email}</td>
+                    <td style={{ padding: '0.65rem' }}>{v.nationalId || 'N/A'}</td>
+                    <td style={{ padding: '0.65rem', fontFamily: 'monospace', fontSize: '0.78rem' }}>{v.walletAddress || 'N/A'}</td>
+                    <td style={{ padding: '0.65rem' }}>
+                      <span className={`badge ${v.hasFaceRegistered ? 'badge-success' : 'badge-warning'}`}>
+                        {v.hasFaceRegistered ? 'REGISTERED' : 'MISSING'}
+                      </span>
+                    </td>
+                    {isSuperAdmin && (
+                      <td style={{ padding: '0.65rem' }}>
+                        <button
+                          onClick={() => handleDeleteUser(v)}
+                          className="btn btn-secondary"
+                          style={{ padding: '0.25rem 0.65rem', fontSize: '0.75rem', color: '#dc2626', borderColor: '#fca5a5' }}
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          {dbTab === 'admins' && (
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
+              <thead>
+                <tr style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                  <th style={{ padding: '0.65rem' }}>ID</th>
+                  <th style={{ padding: '0.65rem' }}>Full Name</th>
+                  <th style={{ padding: '0.65rem' }}>Email</th>
+                  <th style={{ padding: '0.65rem' }}>Role</th>
+                  <th style={{ padding: '0.65rem' }}>Organization</th>
+                  <th style={{ padding: '0.65rem' }}>Approval</th>
+                  {isSuperAdmin && <th style={{ padding: '0.65rem' }}>Actions</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {dbData.admins.length === 0 ? (
+                  <tr><td colSpan={isSuperAdmin ? 7 : 6} style={{ padding: '1rem', color: 'var(--text-muted)' }}>No admins in database.</td></tr>
+                ) : dbData.admins.map((a) => (
+                  <tr key={a.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                    <td style={{ padding: '0.65rem' }}>{a.id}</td>
+                    <td style={{ padding: '0.65rem' }}>{a.fullName}</td>
+                    <td style={{ padding: '0.65rem' }}>{a.email}</td>
+                    <td style={{ padding: '0.65rem' }}><span className="badge badge-info">{a.role}</span></td>
+                    <td style={{ padding: '0.65rem' }}>{a.organization || 'System'}</td>
+                    <td style={{ padding: '0.65rem' }}>
+                      <span className={`badge ${a.approvalStatus === 'APPROVED' ? 'badge-success' : 'badge-warning'}`}>
+                        {a.approvalStatus || (a.isApproved ? 'APPROVED' : 'PENDING')}
+                      </span>
+                    </td>
+                    {isSuperAdmin && (
+                      <td style={{ padding: '0.65rem' }}>
+                        {a.role === 'ROLE_SUPERADMIN' ? (
+                          <span style={{ fontSize: '0.75rem', color: 'var(--text-dim)' }}>Protected</span>
+                        ) : (
+                          <button
+                            onClick={() => handleDeleteUser(a)}
+                            className="btn btn-secondary"
+                            style={{ padding: '0.25rem 0.65rem', fontSize: '0.75rem', color: '#dc2626', borderColor: '#fca5a5' }}
+                          >
+                            Delete
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          {dbTab === 'candidates' && (
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
+              <thead>
+                <tr style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                  <th style={{ padding: '0.65rem' }}>ID</th>
+                  <th style={{ padding: '0.65rem' }}>Name</th>
+                  <th style={{ padding: '0.65rem' }}>Party</th>
+                  <th style={{ padding: '0.65rem' }}>Election</th>
+                  <th style={{ padding: '0.65rem' }}>Votes</th>
+                  <th style={{ padding: '0.65rem' }}>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dbData.candidates.length === 0 ? (
+                  <tr><td colSpan={6} style={{ padding: '1rem', color: 'var(--text-muted)' }}>No candidates in database.</td></tr>
+                ) : dbData.candidates.map((c) => (
+                  <tr key={c.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                    <td style={{ padding: '0.65rem' }}>{c.id}</td>
+                    <td style={{ padding: '0.65rem' }}>{c.name}</td>
+                    <td style={{ padding: '0.65rem' }}>{c.party}</td>
+                    <td style={{ padding: '0.65rem' }}>{c.electionTitle}</td>
+                    <td style={{ padding: '0.65rem' }}><strong>{c.voteCount}</strong></td>
+                    <td style={{ padding: '0.65rem' }}>
+                      <span className={`badge ${c.isApproved ? 'badge-success' : 'badge-warning'}`}>
+                        {c.isApproved ? 'APPROVED' : 'PENDING'}
                       </span>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
-        )}
+          )}
+
+          {dbTab === 'elections' && (
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
+              <thead>
+                <tr style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                  <th style={{ padding: '0.65rem' }}>ID</th>
+                  <th style={{ padding: '0.65rem' }}>Title</th>
+                  <th style={{ padding: '0.65rem' }}>Phase</th>
+                  <th style={{ padding: '0.65rem' }}>Creator Admin</th>
+                  <th style={{ padding: '0.65rem' }}>Votes Cast</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dbData.elections.length === 0 ? (
+                  <tr><td colSpan={5} style={{ padding: '1rem', color: 'var(--text-muted)' }}>No elections in database.</td></tr>
+                ) : dbData.elections.map((el) => (
+                  <tr key={el.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                    <td style={{ padding: '0.65rem' }}>{el.id}</td>
+                    <td style={{ padding: '0.65rem' }}>{el.title}</td>
+                    <td style={{ padding: '0.65rem' }}><span className="badge badge-info">{el.phase}</span></td>
+                    <td style={{ padding: '0.65rem' }}>{el.createdByEmail || 'N/A'}</td>
+                    <td style={{ padding: '0.65rem' }}>{el.totalVotesCast}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          {dbTab === 'requests' && (
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
+              <thead>
+                <tr style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                  <th style={{ padding: '0.65rem' }}>Voter</th>
+                  <th style={{ padding: '0.65rem' }}>Email</th>
+                  <th style={{ padding: '0.65rem' }}>Election</th>
+                  <th style={{ padding: '0.65rem' }}>Approval Status</th>
+                  <th style={{ padding: '0.65rem' }}>Has Voted</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dbData.voterRegistrations.length === 0 ? (
+                  <tr><td colSpan={5} style={{ padding: '1rem', color: 'var(--text-muted)' }}>No voter voting requests yet.</td></tr>
+                ) : dbData.voterRegistrations.map((r) => (
+                  <tr key={r.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                    <td style={{ padding: '0.65rem' }}>{r.voterName}</td>
+                    <td style={{ padding: '0.65rem' }}>{r.voterEmail}</td>
+                    <td style={{ padding: '0.65rem' }}>{r.electionTitle}</td>
+                    <td style={{ padding: '0.65rem' }}>
+                      <span className={`badge ${r.isApproved ? 'badge-success' : 'badge-warning'}`}>
+                        {r.status || (r.isApproved ? 'APPROVED' : 'PENDING')}
+                      </span>
+                    </td>
+                    <td style={{ padding: '0.65rem' }}>{r.hasVoted ? 'Yes' : 'No'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          {dbTab === 'votes' && (
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
+              <thead>
+                <tr style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                  <th style={{ padding: '0.65rem' }}>Election</th>
+                  <th style={{ padding: '0.65rem' }}>Candidate</th>
+                  <th style={{ padding: '0.65rem' }}>Wallet</th>
+                  <th style={{ padding: '0.65rem' }}>Tx Hash</th>
+                  <th style={{ padding: '0.65rem' }}>Block</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dbData.voteRecords.length === 0 ? (
+                  <tr><td colSpan={5} style={{ padding: '1rem', color: 'var(--text-muted)' }}>No votes cast yet.</td></tr>
+                ) : dbData.voteRecords.map((vr) => (
+                  <tr key={vr.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                    <td style={{ padding: '0.65rem' }}>{vr.electionTitle}</td>
+                    <td style={{ padding: '0.65rem' }}>{vr.candidateName}</td>
+                    <td style={{ padding: '0.65rem', fontFamily: 'monospace', fontSize: '0.78rem' }}>{vr.walletAddress}</td>
+                    <td style={{ padding: '0.65rem', fontFamily: 'monospace', fontSize: '0.78rem' }}>{vr.txHash ? `${vr.txHash.substring(0, 18)}...` : 'N/A'}</td>
+                    <td style={{ padding: '0.65rem' }}>{vr.blockNumber || 0}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
       </div>
     </div>
   );

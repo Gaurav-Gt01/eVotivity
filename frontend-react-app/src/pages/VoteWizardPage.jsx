@@ -8,8 +8,9 @@ const ELECTION_ABI = [
   "function getCandidatesCount() external view returns (uint256)"
 ];
 
-export default function VoteWizardPage({ election, walletAddress, connectWallet, selectElectionForResults, user }) {
+export default function VoteWizardPage({ election, walletAddress, connectWallet, selectElectionForResults, user, onBackToVoterPortal }) {
   const [step, setStep] = useState(1);
+  const [approvalStatus, setApprovalStatus] = useState('CHECKING'); // 'CHECKING' | 'APPROVED' | 'PENDING' | 'DECLINED' | 'NONE'
 
   // Candidates list loaded from DB
   const [candidates, setCandidates] = useState([]);
@@ -52,11 +53,33 @@ export default function VoteWizardPage({ election, walletAddress, connectWallet,
 
   useEffect(() => {
     fetchCandidates();
+    checkApprovalStatus();
   }, [election]);
+
+  const checkApprovalStatus = async () => {
+    if (!user?.token) {
+      setApprovalStatus('NONE');
+      return;
+    }
+    try {
+      const res = await axios.get(`/api/voter/status?electionId=${election.id}`, {
+        headers: { Authorization: `Bearer ${user.token}` }
+      });
+      if (res.data?.approved) {
+        setApprovalStatus('APPROVED');
+      } else {
+        setApprovalStatus(res.data?.status || 'NONE');
+      }
+    } catch (err) {
+      setApprovalStatus('NONE');
+    }
+  };
 
   const fetchCandidates = async () => {
     try {
-      const res = await axios.get(`/api/voter/elections/${election.id}`);
+      const res = await axios.get(`/api/voter/elections/${election.id}`, {
+        headers: user?.token ? { Authorization: `Bearer ${user.token}` } : {}
+      });
       if (res.data && res.data.candidates) {
         setCandidates(res.data.candidates);
       }
@@ -223,6 +246,8 @@ export default function VoteWizardPage({ election, walletAddress, connectWallet,
         walletAddress: connectedWallet || '0x71C7656EC7ab88b098defB751B7401B5f6d8976F',
         txHash: realTxHash,
         blockNumber
+      }, {
+        headers: user?.token ? { Authorization: `Bearer ${user.token}` } : {}
       });
 
       if (res.data.success) {
@@ -262,6 +287,28 @@ export default function VoteWizardPage({ election, walletAddress, connectWallet,
         </div>
       )}
 
+      {approvalStatus !== 'APPROVED' && (
+        <div className="card" style={{ background: '#fef2f2', border: '1px solid #fecaca', marginBottom: '1.5rem', textAlign: 'center' }}>
+          <h3 style={{ color: '#b91c1c', marginBottom: '0.5rem' }}>Admin Approval Required Before Voting</h3>
+          <p style={{ color: '#7f1d1d', fontSize: '0.9rem', marginBottom: '0.9rem' }}>
+            {approvalStatus === 'CHECKING'
+              ? 'Checking your voter approval status...'
+              : approvalStatus === 'PENDING'
+                ? 'Your request to vote in this election is currently pending approval in the Admin Portal.'
+                : approvalStatus === 'DECLINED'
+                  ? 'Your request to vote in this election was declined by an administrator.'
+                  : 'You must send a voting request from the Voter Portal and wait for admin approval before casting a ballot.'}
+          </p>
+          {onBackToVoterPortal && (
+            <button onClick={onBackToVoterPortal} className="btn btn-secondary" style={{ fontSize: '0.85rem' }}>
+              &larr; Return to Voter Portal
+            </button>
+          )}
+        </div>
+      )}
+
+      {approvalStatus === 'APPROVED' && (
+      <>
       {/* Stepper Header */}
       <div className="wizard-stepper">
         <div className={`step-node ${step === 1 ? 'active' : step > 1 ? 'completed' : ''}`}>
@@ -546,6 +593,8 @@ export default function VoteWizardPage({ election, walletAddress, connectWallet,
             </div>
           )}
         </div>
+      )}
+      </>
       )}
     </div>
   );

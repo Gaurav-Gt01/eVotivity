@@ -1,9 +1,11 @@
+const { Op } = require('sequelize');
 const jwt = require('jsonwebtoken');
 const Election = require('../models/Election');
 const Candidate = require('../models/Candidate');
 const User = require('../models/User');
 const VoterRegistration = require('../models/VoterRegistration');
 const VoteRecord = require('../models/VoteRecord');
+const OtpToken = require('../models/OtpToken');
 const { computeElectionPhase } = require('../utils/phaseUtils');
 const { verifySmtpConfig } = require('../utils/emailService');
 
@@ -26,7 +28,7 @@ exports.createElection = async (req, res) => {
           adminId = decoded.userId;
           adminEmail = decoded.email;
         }
-      } catch (e) {}
+      } catch (e) { }
     }
 
     const election = await Election.create({
@@ -83,7 +85,7 @@ exports.addCandidate = async (req, res) => {
   try {
     const { electionId, name, party, symbolUrl, bio } = req.body;
     const existing = await Candidate.findAll({ where: { electionId } });
-    
+
     const candidate = await Candidate.create({
       electionId,
       candidateIdOnChain: existing.length,
@@ -100,21 +102,29 @@ exports.addCandidate = async (req, res) => {
 
 exports.approveVoter = async (req, res) => {
   try {
-    const { electionId, userId, walletAddress, approved } = req.body;
+    const { electionId, userId, registrationId, walletAddress, approved } = req.body;
 
-    let reg = await VoterRegistration.findOne({ where: { electionId, userId } });
+    let reg = registrationId
+      ? await VoterRegistration.findByPk(registrationId)
+      : await VoterRegistration.findOne({ where: { electionId, userId } });
+
+    const nextStatus = approved ? 'APPROVED' : 'DECLINED';
     if (!reg) {
-      reg = await VoterRegistration.create({ electionId, userId, walletAddress, isApproved: approved });
+      reg = await VoterRegistration.create({
+        electionId,
+        userId,
+        walletAddress,
+        isApproved: Boolean(approved),
+        status: nextStatus
+      });
     } else {
-      reg.isApproved = approved;
+      reg.isApproved = Boolean(approved);
+      reg.status = nextStatus;
       if (walletAddress) reg.walletAddress = walletAddress;
       await reg.save();
     }
 
-    // Also update User profile approval
-    await User.update({ isApproved: approved }, { where: { id: userId } });
-
-    return res.json(reg);
+    return res.json({ success: true, registration: reg });
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }
@@ -134,14 +144,113 @@ exports.getAllVoters = async (req, res) => {
 
 exports.getPendingRequests = async (req, res) => {
   try {
-    const pendingVoters = await User.findAll({
-      where: { role: 'ROLE_VOTER', isApproved: false },
-      attributes: { exclude: ['password', 'refreshToken', 'smtpAppPassword'] }
+    const pendingRegs = await VoterRegistration.findAll({
+      where: {
+        isApproved: false,
+        status: { [Op.ne]: 'DECLINED' }
+      },
+      order: [['createdAt', 'DESC']]
     });
+
+    const pendingVoters = [];
+    for (const reg of pendingRegs) {
+      const voter = await User.findByPk(reg.userId, {
+        attributes: { exclude: ['password', 'refreshToken', 'smtpAppPassword', 'faceImagePath'] }
+      });
+      const election = await Election.findByPk(reg.electionId);
+      if (voter && election) {
+        pendingVoters.push({
+          registrationId: reg.id,
+          id: voter.id,
+          userId: voter.id,
+          electionId: election.id,
+          electionTitle: election.title,
+          fullName: voter.fullName,
+          username: voter.username,
+          email: voter.email,
+          nationalId: voter.nationalId,
+          walletAddress: reg.walletAddress || voter.walletAddress,
+          requestedAt: reg.createdAt
+        });
+      }
+    }
+
     const pendingCandidates = await Candidate.findAll({ where: { isApproved: false } });
     return res.json({ pendingVoters, pendingCandidates });
   } catch (error) {
     return res.status(500).json({ error: error.message });
+  }
+};
+
+exports.getDatabaseOverview = async (req, res) => {
+  try {
+    const [allUsers, elections, candidates, registrations, voteRecords] = await Promise.all([
+      User.findAll({
+        attributes: { exclude: ['password', 'refreshToken', 'smtpAppPassword'] },
+        order: [['id', 'ASC']]
+      }),
+      Election.findAll({ order: [['id', 'DESC']] }),
+      Candidate.findAll({ order: [['id', 'ASC']] }),
+      VoterRegistration.findAll({ order: [['id', 'DESC']] }),
+      VoteRecord.findAll({ order: [['id', 'DESC']] })
+    ]);
+
+    const userMap = new Map(allUsers.map((u) => [u.id, u]));
+    const electionMap = new Map(elections.map((e) => [e.id, e]));
+    const candidateMap = new Map(candidates.map((c) => [c.id, c]));
+
+    const sanitizeUser = (u) => ({
+      id: u.id,
+      fullName: u.fullName,
+      username: u.username,
+      email: u.email,
+      nationalId: u.nationalId,
+      walletAddress: u.walletAddress,
+      role: u.role,
+      organization: u.organization,
+      adminRequestReason: u.adminRequestReason,
+      approvalStatus: u.approvalStatus,
+      isApproved: u.isApproved,
+      hasFaceRegistered: Boolean(u.faceImagePath),
+      createdAt: u.createdAt
+    });
+
+    const voters = allUsers.filter((u) => u.role === 'ROLE_VOTER').map(sanitizeUser);
+    const admins = allUsers.filter((u) => u.role === 'ROLE_ADMIN' || u.role === 'ROLE_SUPERADMIN').map(sanitizeUser);
+
+    const enrichedCandidates = candidates.map((c) => ({
+      ...c.toJSON(),
+      electionTitle: electionMap.get(c.electionId)?.title || `Election #${c.electionId}`
+    }));
+
+    const voterRegistrations = registrations.map((r) => {
+      const voter = userMap.get(r.userId);
+      const election = electionMap.get(r.electionId);
+      return {
+        ...r.toJSON(),
+        voterName: voter?.fullName || `User #${r.userId}`,
+        voterEmail: voter?.email || 'N/A',
+        electionTitle: election?.title || `Election #${r.electionId}`
+      };
+    });
+
+    const enrichedVoteRecords = voteRecords.map((v) => ({
+      ...v.toJSON(),
+      electionTitle: electionMap.get(v.electionId)?.title || `Election #${v.electionId}`,
+      candidateName: candidateMap.get(v.candidateId)?.name || `Candidate #${v.candidateId}`
+    }));
+
+    return res.json({
+      success: true,
+      voters,
+      admins,
+      candidates: enrichedCandidates,
+      elections,
+      voterRegistrations,
+      voteRecords: enrichedVoteRecords
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
   }
 };
 
@@ -174,6 +283,36 @@ exports.deleteElection = async (req, res) => {
     return res.json({ success: true, message: `Election #${id} and associated records successfully deleted.` });
   } catch (error) {
     return res.status(500).json({ error: error.message });
+  }
+};
+
+exports.deleteUser = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const targetUser = await User.findByPk(id);
+    if (!targetUser) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    if (targetUser.role === 'ROLE_SUPERADMIN' || targetUser.id === req.user?.userId) {
+      return res.status(400).json({ success: false, message: 'Cannot delete the Superadmin account.' });
+    }
+
+    if (!['ROLE_ADMIN', 'ROLE_VOTER'].includes(targetUser.role)) {
+      return res.status(400).json({ success: false, message: 'Invalid user role for deletion.' });
+    }
+
+    await VoterRegistration.destroy({ where: { userId: targetUser.id } });
+    await OtpToken.destroy({ where: { email: targetUser.email } });
+    await Election.update({ createdByAdminId: null }, { where: { createdByAdminId: targetUser.id } });
+    await targetUser.destroy();
+
+    return res.json({
+      success: true,
+      message: `${targetUser.role === 'ROLE_ADMIN' ? 'Admin' : 'Voter'} "${targetUser.fullName}" deleted successfully.`
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 

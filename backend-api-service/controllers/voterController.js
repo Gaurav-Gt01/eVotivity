@@ -22,7 +22,7 @@ exports.getElectionById = async (req, res) => {
   try {
     const election = await Election.findByPk(req.params.id);
     if (!election) return res.status(404).json({ error: 'Election not found' });
-    
+
     await syncElectionPhase(election);
     const candidates = await Candidate.findAll({ where: { electionId: req.params.id } });
     return res.json({ election, candidates });
@@ -33,30 +33,67 @@ exports.getElectionById = async (req, res) => {
 
 exports.registerForElection = async (req, res) => {
   try {
-    const { electionId, userId, walletAddress } = req.query;
+    const electionId = req.body.electionId || req.query.electionId;
+    const userId = req.user?.userId || req.body.userId || req.query.userId;
+    const walletAddress = req.body.walletAddress || req.query.walletAddress || null;
+
+    if (!electionId || !userId) {
+      return res.status(400).json({ success: false, message: 'electionId and userId are required.' });
+    }
+
     let reg = await VoterRegistration.findOne({ where: { electionId, userId } });
 
     if (!reg) {
-      reg = await VoterRegistration.create({ electionId, userId, walletAddress });
-    } else if (walletAddress) {
+      reg = await VoterRegistration.create({
+        electionId,
+        userId,
+        walletAddress,
+        isApproved: false,
+        status: 'PENDING'
+      });
+    } else if (walletAddress && !reg.walletAddress) {
       reg.walletAddress = walletAddress;
       await reg.save();
     }
-    return res.json(reg);
+
+    return res.json({
+      success: true,
+      registration: reg,
+      message: reg.isApproved
+        ? 'Your voting request is already approved.'
+        : reg.status === 'DECLINED'
+          ? 'Your voting request for this election was declined by the admin.'
+          : 'Voting approval request sent to the Admin Portal.'
+    });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.getMyRequests = async (req, res) => {
+  try {
+    const userId = req.user?.userId || req.query.userId;
+    if (!userId) {
+      return res.status(400).json({ success: false, message: 'userId is required.' });
+    }
+    const registrations = await VoterRegistration.findAll({ where: { userId } });
+    return res.json({ success: true, registrations });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
 exports.getVoterStatus = async (req, res) => {
   try {
-    const { electionId, userId } = req.query;
+    const { electionId } = req.query;
+    const userId = req.user?.userId || req.query.userId;
     const reg = await VoterRegistration.findOne({ where: { electionId, userId } });
 
     if (reg) {
       return res.json({
         registered: true,
-        approved: reg.isApproved,
+        approved: Boolean(reg.isApproved),
+        status: reg.status || (reg.isApproved ? 'APPROVED' : 'PENDING'),
         hasVoted: reg.hasVoted,
         walletAddress: reg.walletAddress,
         txHash: reg.txHash,
@@ -64,7 +101,7 @@ exports.getVoterStatus = async (req, res) => {
       });
     }
 
-    return res.json({ registered: false, approved: false, hasVoted: false });
+    return res.json({ registered: false, approved: false, status: 'NONE', hasVoted: false });
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }
@@ -100,9 +137,16 @@ exports.castVote = async (req, res) => {
       });
     }
 
-    // Strict Idempotency Check: Prevent duplicate voting per voter per election
-    let reg = await VoterRegistration.findOne({ where: { electionId, userId } });
-    if (reg && reg.hasVoted) {
+    // Strict Approval & Idempotency Checks
+    const reg = await VoterRegistration.findOne({ where: { electionId, userId } });
+    if (!reg || !reg.isApproved || reg.status === 'DECLINED') {
+      return res.status(403).json({
+        success: false,
+        message: 'Your voting request for this election has not been approved by an Admin yet.'
+      });
+    }
+
+    if (reg.hasVoted) {
       return res.status(400).json({ success: false, message: 'Idempotency violation: You have already cast a vote in this election.' });
     }
 
@@ -126,21 +170,10 @@ exports.castVote = async (req, res) => {
       blockNumber: blockNumber || 0
     });
 
-    // Update or Create VoterRegistration record
-    if (reg) {
-      reg.hasVoted = true;
-      reg.txHash = txHash;
-      await reg.save();
-    } else {
-      await VoterRegistration.create({
-        electionId,
-        userId,
-        walletAddress,
-        isApproved: true,
-        hasVoted: true,
-        txHash
-      });
-    }
+    reg.hasVoted = true;
+    reg.txHash = txHash;
+    if (walletAddress && !reg.walletAddress) reg.walletAddress = walletAddress;
+    await reg.save();
 
     // Increment Candidate vote count
     const candidate = await Candidate.findByPk(candidateId);
