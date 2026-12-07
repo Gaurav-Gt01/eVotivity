@@ -29,6 +29,12 @@ const connectDB = async () => {
   try {
     await sequelize.authenticate();
     console.log('🐬 Database connected successfully (MySQL/SQLite Persistent File).');
+    if (sequelize.getDialect() === 'sqlite') {
+      const [backupTables] = await sequelize.query("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%_backup'");
+      for (const row of backupTables) {
+        await sequelize.query(`DROP TABLE IF EXISTS \`${row.name}\``);
+      }
+    }
     await sequelize.sync({ alter: true });
     console.log('✅ All Database Tables Synchronized.');
 

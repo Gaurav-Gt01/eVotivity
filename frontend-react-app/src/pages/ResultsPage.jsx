@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 
-export default function ResultsPage({ election }) {
+export default function ResultsPage({ election, authToken }) {
   const [resultsData, setResultsData] = useState(null);
   const [blocks, setBlocks] = useState([]);
   const [selectedBlock, setSelectedBlock] = useState(null);
@@ -16,7 +16,9 @@ export default function ResultsPage({ election }) {
 
   const fetchResults = async () => {
     try {
-      const res = await axios.get(`/api/voter/results/${election.id}`);
+      const res = await axios.get(`/api/voter/results/${election.id}`, {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : {}
+      });
       setResultsData(res.data);
     } catch (err) {
       setResultsData({
@@ -29,7 +31,9 @@ export default function ResultsPage({ election }) {
 
   const fetchBlocks = async () => {
     try {
-      const res = await axios.get(`/api/voter/blockchain/blocks/${election.id}`);
+      const res = await axios.get(`/api/voter/blockchain/blocks/${election.id}`, {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : {}
+      });
       if (res.data && res.data.blocks) {
         setBlocks(res.data.blocks);
       }
@@ -42,7 +46,9 @@ export default function ResultsPage({ election }) {
     setVerifying(true);
     setVerifyModalOpen(true);
     try {
-      const res = await axios.get(`/api/voter/blockchain/verify-block?txHash=${txHash}`);
+      const res = await axios.get(`/api/voter/blockchain/verify-block?txHash=${txHash}`, {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : {}
+      });
       setVerificationResult(res.data);
     } catch (err) {
       setVerificationResult({

@@ -42,9 +42,16 @@ exports.signup = async (req, res) => {
       approvalStatus: 'APPROVED'
     });
 
+    const token = jwt.sign(
+      { userId: user.id, email: user.email, role: user.role },
+      JWT_SECRET,
+      { expiresIn: '7d' }
+    );
+
     return res.status(201).json({
       success: true,
       message: 'Account registered successfully',
+      token,
       userId: user.id,
       email: user.email,
       username: user.username,
@@ -73,10 +80,20 @@ exports.login = async (req, res) => {
       if (!user) {
         return res.status(404).json({ success: false, message: 'No voter account registered with this MetaMask wallet address.' });
       }
+      if (user.role !== 'ROLE_VOTER') {
+        return res.status(403).json({ success: false, message: 'Please use the Admin Portal to log in with an administrator account.' });
+      }
+
+      const token = jwt.sign(
+        { userId: user.id, email: user.email, role: user.role },
+        JWT_SECRET,
+        { expiresIn: '7d' }
+      );
 
       return res.json({
         success: true,
         message: 'MetaMask login successful',
+        token,
         userId: user.id,
         email: user.email,
         username: user.username,
@@ -100,15 +117,25 @@ exports.login = async (req, res) => {
     if (!user) {
       return res.status(400).json({ success: false, message: 'Invalid email/username or password' });
     }
+    if (user.role !== 'ROLE_VOTER') {
+      return res.status(403).json({ success: false, message: 'Administrator accounts must log in through the Admin Portal.' });
+    }
 
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch && user.password !== password) {
       return res.status(400).json({ success: false, message: 'Invalid email/username or password' });
     }
 
+    const token = jwt.sign(
+      { userId: user.id, email: user.email, role: user.role },
+      JWT_SECRET,
+      { expiresIn: '7d' }
+    );
+
     return res.json({
       success: true,
       message: 'Login successful',
+      token,
       userId: user.id,
       email: user.email,
       username: user.username,
@@ -132,7 +159,7 @@ exports.forgotPasswordOtp = async (req, res) => {
     }
 
     const otpCode = String(Math.floor(100000 + Math.random() * 900000));
-    
+
     // Store in Redis with 10-minute auto-expiry (600s)
     await redis.set(`otp:recovery:${email.toLowerCase()}`, otpCode, 600);
 
@@ -249,6 +276,37 @@ exports.adminSignup = async (req, res) => {
   }
 };
 
+async function issueAdminTokensResponse(res, adminUser, message, extra = {}) {
+  const accessToken = jwt.sign(
+    { userId: adminUser.id, email: adminUser.email, role: adminUser.role },
+    JWT_SECRET,
+    { expiresIn: '1h' }
+  );
+
+  const refreshToken = jwt.sign(
+    { userId: adminUser.id, email: adminUser.email },
+    JWT_REFRESH_SECRET,
+    { expiresIn: '7d' }
+  );
+
+  adminUser.refreshToken = refreshToken;
+  await adminUser.save();
+
+  return res.json({
+    success: true,
+    ...extra,
+    message,
+    accessToken,
+    refreshToken,
+    user: {
+      id: adminUser.id,
+      fullName: adminUser.fullName,
+      email: adminUser.email,
+      role: adminUser.role
+    }
+  });
+}
+
 // Admin / Superadmin 2FA Login - Step 1: Validate Credentials & Issue 2FA OTP
 exports.adminLoginStep1 = async (req, res) => {
   try {
@@ -275,6 +333,11 @@ exports.adminLoginStep1 = async (req, res) => {
         ? 'Your admin access request was declined by the Superadmin.'
         : 'Your admin account is still pending Superadmin approval.';
       return res.status(403).json({ success: false, message: msg });
+    }
+
+    // Superadmin logs in directly via password without OTP
+    if (adminUser.role === 'ROLE_SUPERADMIN') {
+      return issueAdminTokensResponse(res, adminUser, 'Superadmin login successful', { requiresOtp: false });
     }
 
     // Generate 2FA OTP code for Admin
@@ -363,34 +426,7 @@ exports.adminLoginStep2 = async (req, res) => {
 
     await redis.del(redisKey);
 
-    // Generate JWT Access & Refresh Tokens
-    const accessToken = jwt.sign(
-      { userId: adminUser.id, email: adminUser.email, role: adminUser.role },
-      JWT_SECRET,
-      { expiresIn: '1h' }
-    );
-
-    const refreshToken = jwt.sign(
-      { userId: adminUser.id, email: adminUser.email },
-      JWT_REFRESH_SECRET,
-      { expiresIn: '7d' }
-    );
-
-    adminUser.refreshToken = refreshToken;
-    await adminUser.save();
-
-    return res.json({
-      success: true,
-      message: 'Admin 2FA Authentication successful',
-      accessToken,
-      refreshToken,
-      user: {
-        id: adminUser.id,
-        fullName: adminUser.fullName,
-        email: adminUser.email,
-        role: adminUser.role
-      }
-    });
+    return issueAdminTokensResponse(res, adminUser, 'Admin 2FA Authentication successful');
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }

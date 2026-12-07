@@ -22,6 +22,10 @@ const VoterRegistration = sequelize.define('VoterRegistration', {
     type: DataTypes.BOOLEAN,
     defaultValue: false
   },
+  status: {
+    type: DataTypes.STRING,
+    defaultValue: 'PENDING'
+  },
   hasVoted: {
     type: DataTypes.BOOLEAN,
     defaultValue: false
